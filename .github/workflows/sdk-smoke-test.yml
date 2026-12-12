@@ -80,6 +80,39 @@ jobs:
             prove -I DBI/DBD-BigQuery/lib -v DBI/DBD-BigQuery/t/
           fi
           if [ -d PDL/PDL-IO-Arrow ]; then
-            echo "PDL/PDL-IO-Arrow present; syntax-checking module"
-            perl -I PDL/PDL-IO-Arrow/lib -c PDL/PDL-IO-Arrow/lib/PDL/IO/Arrow.pm || true
+            sudo apt-get update
+            sudo apt-get install -y ca-certificates lsb-release wget pdl
+            wget -qO /tmp/apache-arrow-apt-source.deb "https://packages.apache.org/artifactory/arrow/$(lsb_release --id --short | tr 'A-Z' 'a-z')/apache-arrow-apt-source-latest-$(lsb_release --codename --short).deb"
+            sudo apt-get install -y /tmp/apache-arrow-apt-source.deb
+            sudo apt-get update
+            sudo apt-get install -y libarrow-dev libparquet-dev
+            (cd PDL/PDL-IO-Arrow && perl Makefile.PL && make -j"$(nproc)")
+            cpanm --notest Data::Frame
+            PERL_GRPC_OFFLINE=1 perl \
+              -I /tmp/Google-Cloud-Bigquery-V2/blib/lib \
+              -I /tmp/Google-Cloud-Bigquery-Storage-V1/blib/lib \
+              -I PDL/PDL-IO-Arrow/blib/lib -I PDL/PDL-IO-Arrow/blib/arch -e '
+                use strict;
+                use warnings;
+                use Test::More;
+                use File::Temp qw(tempfile);
+                use PDL::LiteF;
+                use PDL::IO::Arrow qw(wparquet);
+                use Data::Frame;
+                use Google::Cloud::Bigquery::V2;
+                use Google::Cloud::Bigquery::Storage::V1;
+
+                my ($fh, $pq) = tempfile(SUFFIX => ".parquet", UNLINK => 1);
+                close $fh;
+                wparquet({
+                    latency_ms => pdl(double, [12.4, 18.7, 9.2, 41.5]),
+                    bytes_sent => pdl(double, [4096, 8192, 2048, 16384]),
+                }, $pq);
+                my $df = Data::Frame->from_parquet($pq);
+                isa_ok($df, "Data::Frame", "from_parquet returns Data::Frame");
+                is($df->nrow, 4, "nrow == 4");
+                my $X = $df->to_pdl("latency_ms", "bytes_sent");
+                is_deeply([$X->dims], [4, 2], "to_pdl returns [4, 2] 2D PDL");
+                done_testing();
+              '
           fi
