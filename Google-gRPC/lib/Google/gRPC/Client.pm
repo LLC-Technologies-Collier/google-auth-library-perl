@@ -286,7 +286,77 @@ sub call {
 
 sub stream {
     my ($self, %args) = @_;
-    return $self->channel->create_stream(%args);
+    my $type = $args{type} || 'unary';
+
+    # Validate type
+    croak "Invalid type '$type': must be unary, server_stream, client_stream, or bidi"
+        unless $type =~ /^(unary|server_stream|client_stream|bidi)$/;
+
+    # Unary and server_stream require a request
+    if ($type eq 'unary' || $type eq 'server_stream') {
+        croak "Missing required 'request' parameter for $type"
+            unless exists $args{request};
+    }
+
+    # Create the stream (existing logic)
+    my $stream = $self->channel->create_stream(%args);
+
+    # Send initial/batch requests for streaming modes
+    if ($type eq 'client_stream' || $type eq 'bidi') {
+        my $request = $args{request};
+
+        # request => undef is valid: client sends nothing initially
+        if (defined $request) {
+            if (ref($request) eq 'ARRAY') {
+                # Send array of messages
+                for my $i (0 .. $#{$request}) {
+                    my $end_stream = ($i == $#{$request}) ? 1 : 0;
+                    croak "Cannot send: stream already half_closed_local" if $stream->state eq 'half_closed_local';
+                    $stream->write_message($request->[$i], $end_stream)
+                        or croak "Failed to send message: " . $stream->status_message;
+                }
+            }
+            elsif (ref($request) eq 'CODE') {
+                # Generator function with exception handling
+                eval {
+                    while (my $msg = $request->()) {
+                        croak "Cannot send: stream already half_closed_local" if $stream->state eq 'half_closed_local';
+                        $stream->send_message($msg)
+                            or croak "Failed to send message: " . $stream->status_message;
+                    }
+                };
+                if ($@) {
+                    # Abort stream on generator error
+                    $stream->abort_stream(2, "Generator error: $@");
+                    die $@;  # Re-throw for caller
+                }
+                $stream->finish_write();
+            }
+            else {
+                # Single message (unary-like) - only valid for unary, not client_stream/bidi
+                croak "Single request value invalid for $type: use ARRAY or CODE reference"
+                    if $type eq 'client_stream' || $type eq 'bidi';
+                $stream->write_message($request, 1);
+            }
+        }
+        # request => undef is valid: no initial data sent
+    }
+    elsif ($type eq 'server_stream') {
+        # Server-streaming: send single request with end_stream => 1
+        my $request = $args{request};
+        croak "Missing required 'request' parameter for server_stream"
+            unless defined $request;
+        $stream->write_message($request, 1);
+    }
+    # unary: no initial request sent (stream created, caller calls recv_message)
+
+    return $stream;
+}
+
+# Alias for clarity
+sub streaming_call {
+    my ($self, %args) = @_;
+    return $self->stream(%args);
 }
 
 
@@ -318,16 +388,64 @@ Google::gRPC::Client - Unary and streaming gRPC client interface over HTTP/2
         response_class => 'Google::Cloud::Spanner::V1::Session',
     });
 
-    # Streaming RPC call
-    my $stream = $client->stream(
+    # Server-streaming RPC: 1 request -> N responses
+    my $stream = $client->stream({
         service        => 'google.spanner.v1.Spanner',
         method         => 'ExecuteStreamingSql',
         request        => $sql_request_msg,
         response_class => 'Google::Cloud::Spanner::V1::PartialResultSet',
-        type           => 'server_streaming',
-    );
+        type           => 'server_stream',
+    });
     while (my $chunk = $stream->recv_message()) {
-        ...
+        print "Received: $chunk\n";
+    }
+
+    # Client-streaming RPC: N requests -> 1 response (ARRAYref)
+    my $stream = $client->stream({
+        service        => 'google.spanner.v1.Spanner',
+        method         => 'WriteMessages',
+        request        => [$msg1, $msg2, $msg3],
+        response_class => 'Google::Cloud::Spanner::V1::WriteResponse',
+        type           => 'client_stream',
+    });
+    my $final = $stream->recv_message();
+    print "Final response: $final\n";
+
+    # Client-streaming with generator (error handling)
+    my $stream = $client->stream({
+        service        => 'google.spanner.v1.Spanner',
+        method         => 'WriteMessages',
+        request        => sub { yield_next_message() },
+        response_class => 'Google::Cloud::Spanner::V1::WriteResponse',
+        type           => 'client_stream',
+    });
+    while (my $resp = $stream->recv_message()) {
+        print "Received: $resp\n";
+    }
+
+    # Bidirectional-streaming: N requests -> N responses (interleaved)
+    my $stream = $client->stream({
+        service        => 'google.spanner.v1.Spanner',
+        method         => 'BidiChat',
+        request        => sub { yield_next_message() },
+        response_class => 'Google::Cloud::Spanner::V1::ChatResponse',
+        type           => 'bidi',
+        on_message     => sub {
+            my ($stream, $msg) = @_;
+            print "Received: $msg\n";
+        },
+        timeout        => 120,
+    });
+
+    # Send messages while receiving
+    for my $req (@requests) {
+        $stream->send_message($req)
+            or die "Send failed: " . $stream->status_message;
+    }
+    $stream->finish_write();
+
+    while (my $resp = $stream->recv_message()) {
+        print "Response: $resp\n";
     }
 
 =head1 DESCRIPTION
@@ -427,16 +545,41 @@ status codes after exhausting retries.
 
 =head2 stream
 
-    my $stream = $client->stream(
+    my $stream = $client->stream({
         service        => 'google.spanner.v1.Spanner',
         method         => 'ExecuteStreamingSql',
         request        => $request_obj,
         response_class => 'Google::Cloud::Spanner::V1::PartialResultSet',
-        type           => 'server_streaming',
-    );
+        type           => 'server_stream',
+    });
 
 Creates and returns a L<Google::gRPC::Stream> via the underlying channel.
 
+Supported streaming modes:
+
+=over 4
+
+=item * C<unary> (default) - Single request, single response (no request data sent initially)
+
+=item * C<server_stream> - Single request, multiple responses (request sent with end_stream => 1)
+
+=item * C<client_stream> - Multiple requests, single response (request => ARRAYref or CODE ref)
+
+=item * C<bidi> - Bidirectional streaming (request => ARRAYref or CODE ref, send and receive interleaved)
+
+=back
+
+For client-streaming and bidi modes, C<request> may be:
+- C<undef> - Send nothing initially; use C<$stream-E<gt>send_message()> later
+- C<ARRAYref> - Send all messages in the array
+- C<CODEref> - Generator function that returns messages until it returns C<undef>
+
+Generator functions should return C<undef> to signal end-of-stream; any exception
+will abort the stream with status code 2 (ABORTED).
+
+See L</SYNOPSIS> for examples of all 4 RPC modes with error handling.
+
+=cut
 =head1 ENVIRONMENT VARIABLES
 
 =over 4

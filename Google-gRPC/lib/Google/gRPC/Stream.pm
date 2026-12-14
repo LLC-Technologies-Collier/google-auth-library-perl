@@ -63,6 +63,20 @@ sub close_write {
     $self->write_message(undef, 1);
 }
 
+sub send_message {
+    my ($self, $msg) = @_;
+    croak "Cannot send: stream already half_closed_local" if $self->state eq 'half_closed_local';
+    $self->check_deadline();
+    return $self->write_message($msg, 0);
+}
+
+sub finish_write {
+    my ($self) = @_;
+    return 1 if $self->state eq 'half_closed_local';
+    croak "Cannot finish_write: stream already closed" if $self->state eq 'closed';
+    return $self->close_write();
+}
+
 sub push_incoming_data {
     my ($self, $chunk) = @_;
     $self->check_deadline();
@@ -261,6 +275,26 @@ C<half_closed_local> (or C<closed> if already C<half_closed_remote>).
 
 Convenience wrapper for C<< $stream->write_message(undef, 1) >> to signal
 end-of-stream on the client send side.
+
+=head2 send_message($msg)
+
+    $stream->send_message($protobuf_msg);
+
+Public convenience method for sending messages in streaming calls
+(client-streaming and bidirectional-streaming). Validates that the stream is
+not already C<half_closed_local> and calls C<< $stream->write_message($msg, 0)
+>> with C<end_stream> set to 0.
+
+Returns the result of C<write_message> (C<1> on success, C<undef> on failure).
+Caller should check C<status_message()> on error.
+
+=head2 finish_write()
+
+    $stream->finish_write();
+
+Semantic wrapper for signaling end of client send side. Returns C<1> if already
+C<half_closed_local>, calls C<close_write()> otherwise. Croaks if stream is
+already C<closed>.
 
 =head2 push_incoming_data($chunk)
 
