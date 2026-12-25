@@ -161,11 +161,11 @@ sub build_package {
     local $ENV{DYLD_LIBRARY_PATH} = join(':', $abs_pkg_arch, $abs_arch, $abs_cur, $ENV{DYLD_LIBRARY_PATH} || ());
 
     local $ENV{PROTOBUF_DEBUG} = 1;
-    local $ENV{RELEASE_TESTING} = 1;
-    local $ENV{AUTHOR_TESTING} = 1;
+    local $ENV{RELEASE_TESTING} = 1 unless $ENV{CI_SKIP_XT};
+    local $ENV{AUTHOR_TESTING} = 1 unless $ENV{CI_SKIP_XT};
 
     my @test_dirs = ('t/');
-    push @test_dirs, 'xt/' if -d 'xt';
+    push @test_dirs, 'xt/' if -d 'xt' && !$ENV{CI_SKIP_XT};
     
     if (-f 'MYMETA.yml' && ! -f 'META.yml') {
         require File::Copy;

@@ -56,6 +56,7 @@ my %WriteMakefileArgs = (
 
 package MY;
 sub postamble {
+    return '' if $^O eq 'MSWin32';
     my $g3_candidate = File::Spec->rel2abs(File::Spec->catdir('..', '..', '..', '..'));
     my $default_proto_root = (-f File::Spec->catfile($g3_candidate, 'google', 'api', 'annotations.proto'))
         ? $g3_candidate

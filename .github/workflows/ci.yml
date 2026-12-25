@@ -136,25 +136,114 @@ jobs:
               done
             '
 
-#  windows-matrix:
-#    name: Windows Perl ${{ matrix.perl-version }}
-#    runs-on: windows-latest
-#    strategy:
-#      fail-fast: false
-#      matrix:
-#        perl-version: ['5.38', '5.40', '5.42']
-#
-#    steps:
-#      - name: Checkout Repository
-#        uses: actions/checkout@v4
-#
-#      - name: Setup Perl
-#        uses: shogo82148/actions-setup-perl@v1
-#        with:
-#          perl-version: ${{ matrix.perl-version }}
-#
-#      - name: Run Build and Test Suite
-#        shell: powershell
-#        run: |
-#          perl .github/scripts/build_and_test.pl Protobuf Google-Auth Google-gRPC Google-Api-Common Module-Starter-Protobuf
+  macos:
+    name: macOS Perl ${{ matrix.perl-version }}
+    runs-on: macos-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        perl-version: ['5.40']
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+        with:
+          persist-credentials: false
+
+      - name: Install System Dependencies (Homebrew)
+        run: |
+          brew install protobuf openssl@3 nghttp2 pkg-config
+
+      - name: Setup Perl
+        uses: shogo82148/actions-setup-perl@5ea674d4659deeadfc66a192e90a239404c012f2 # v1.44.6
+        with:
+          perl-version: ${{ matrix.perl-version }}
+          multi-thread: true
+          install-modules-with: cpanm
+          enable-modules-cache: true
+          install-modules: |
+            Template
+            Moo
+            Type::Tiny
+            Log::Any
+            Path::Tiny
+            Capture::Tiny
+            Future
+            URI
+            AnyEvent
+            Protocol::HTTP2
+            File::Which
+            Module::Starter
+            Test::Exception
+            Test::Deep
+            Test::MockModule
+
+      - name: Build and Test Core Distributions
+        env:
+          CI_SKIP_DEPS: '1'
+          CI_SKIP_XT: '1'
+        run: |
+          perl .github/scripts/build_and_test.pl Protobuf Google-Api-Common Google-Auth Google-gRPC Module-Starter-Protobuf
+
+  windows:
+    name: Windows Perl ${{ matrix.perl-version }}
+    runs-on: windows-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        perl-version: ['5.40']
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+        with:
+          persist-credentials: false
+
+      - name: Install protoc
+        shell: pwsh
+        env:
+          PROTOC_VERSION: '37.1'
+        run: |
+          $zip = "$env:RUNNER_TEMP\protoc.zip"
+          $dest = "C:\protoc"
+          Invoke-WebRequest -Uri "https://github.com/protocolbuffers/protobuf/releases/download/v$($env:PROTOC_VERSION)/protoc-$($env:PROTOC_VERSION)-win64.zip" -OutFile $zip
+          Expand-Archive -Path $zip -DestinationPath $dest -Force
+          "$dest\bin" | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+          & "$dest\bin\protoc.exe" --version
+
+      - name: Setup Strawberry Perl
+        uses: shogo82148/actions-setup-perl@5ea674d4659deeadfc66a192e90a239404c012f2 # v1.44.6
+        with:
+          perl-version: ${{ matrix.perl-version }}
+          distribution: strawberry
+          install-modules-with: cpanm
+          enable-modules-cache: true
+          install-modules: |
+            Template
+            Moo
+            Type::Tiny
+            Log::Any
+            Path::Tiny
+            Capture::Tiny
+            Future
+            URI
+            AnyEvent
+            Protocol::HTTP2
+            File::Which
+            Module::Starter
+            Test::Exception
+            Test::Deep
+            Test::MockModule
+
+      - name: Build and Test Core Distributions
+        shell: pwsh
+        env:
+          CI_SKIP_DEPS: '1'
+          CI_SKIP_XT: '1'
+        run: |
+          perl .github/scripts/build_and_test.pl Protobuf Google-Api-Common Google-Auth Google-gRPC Module-Starter-Protobuf
 
