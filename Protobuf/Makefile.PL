@@ -1,6 +1,6 @@
 use strict;
 use warnings;
-our $VERSION = '0.148';
+our $VERSION = '0.149';
 BEGIN {
     $ENV{PACKAGE_STASH_IMPLEMENTATION} ||= 'PP';
     $ENV{MOO_XS_DISABLE} ||= '1';
